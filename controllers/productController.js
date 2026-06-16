@@ -1,6 +1,6 @@
+const { ObjectId } = require('mongodb');
 const asyncHandler = require('../middleware/asyncHandler');
-const Product = require('../models/productModel');
-
+const { getDb } = require('../config/db');
 
 const createProduct = asyncHandler(async (req, res) => {
   const { name, description, price, category, stock } = req.body;
@@ -10,24 +10,38 @@ const createProduct = asyncHandler(async (req, res) => {
     throw new Error('All fields (name, description, price, category, stock) are required');
   }
 
-  const product = new Product({
+  const db = getDb();
+
+  const productData = {
     name,
     description,
-    price,
+    price: Number(price),
     category,
-    stock,
-  });
+    stock: Number(stock),
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  };
 
-  const createdProduct = await product.save();
-  res.status(201).json({
-    success: true,
-    product: createdProduct,
-  });
+  const result = await db.collection('products').insertOne(productData);
+
+  if (result.acknowledged) {
+    res.status(201).json({
+      success: true,
+      product: {
+        _id: result.insertedId,
+        ...productData,
+      },
+    });
+  } else {
+    res.status(400);
+    throw new Error('Failed to create product');
+  }
 });
 
-
 const getProducts = asyncHandler(async (req, res) => {
-  const products = await Product.find({});
+  const db = getDb();
+  const products = await db.collection('products').find({}).toArray();
+  
   res.json({
     success: true,
     count: products.length,
@@ -35,9 +49,15 @@ const getProducts = asyncHandler(async (req, res) => {
   });
 });
 
-
 const getProductById = asyncHandler(async (req, res) => {
-  const product = await Product.findById(req.params.id);
+  const db = getDb();
+
+  if (!ObjectId.isValid(req.params.id)) {
+    res.status(400);
+    throw new Error('Invalid Product ID format');
+  }
+
+  const product = await db.collection('products').findOne({ _id: new ObjectId(req.params.id) });
 
   if (product) {
     res.json({
@@ -50,36 +70,55 @@ const getProductById = asyncHandler(async (req, res) => {
   }
 });
 
-
 const updateProduct = asyncHandler(async (req, res) => {
   const { name, description, price, category, stock } = req.body;
+  const db = getDb();
 
-  const product = await Product.findById(req.params.id);
+  if (!ObjectId.isValid(req.params.id)) {
+    res.status(400);
+    throw new Error('Invalid Product ID format');
+  }
 
-  if (product) {
-    product.name = name !== undefined ? name : product.name;
-    product.description = description !== undefined ? description : product.description;
-    product.price = price !== undefined ? price : product.price;
-    product.category = category !== undefined ? category : product.category;
-    product.stock = stock !== undefined ? stock : product.stock;
+  const product = await db.collection('products').findOne({ _id: new ObjectId(req.params.id) });
 
-    const updatedProduct = await product.save();
-    res.json({
-      success: true,
-      product: updatedProduct,
-    });
-  } else {
+  if (!product) {
     res.status(404);
     throw new Error('Product not found');
   }
+
+  const updateData = {};
+  if (name !== undefined) updateData.name = name;
+  if (description !== undefined) updateData.description = description;
+  if (price !== undefined) updateData.price = Number(price);
+  if (category !== undefined) updateData.category = category;
+  if (stock !== undefined) updateData.stock = Number(stock);
+  updateData.updatedAt = new Date();
+
+  await db.collection('products').updateOne(
+    { _id: new ObjectId(req.params.id) },
+    { $set: updateData }
+  );
+
+  const updatedProduct = await db.collection('products').findOne({ _id: new ObjectId(req.params.id) });
+
+  res.json({
+    success: true,
+    product: updatedProduct,
+  });
 });
 
-
 const deleteProduct = asyncHandler(async (req, res) => {
-  const product = await Product.findById(req.params.id);
+  const db = getDb();
+
+  if (!ObjectId.isValid(req.params.id)) {
+    res.status(400);
+    throw new Error('Invalid Product ID format');
+  }
+
+  const product = await db.collection('products').findOne({ _id: new ObjectId(req.params.id) });
 
   if (product) {
-    await Product.deleteOne({ _id: req.params.id });
+    await db.collection('products').deleteOne({ _id: new ObjectId(req.params.id) });
     res.json({
       success: true,
       message: 'Product removed successfully',

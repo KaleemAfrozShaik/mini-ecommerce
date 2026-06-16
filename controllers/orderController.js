@@ -1,7 +1,6 @@
+const { ObjectId } = require('mongodb');
 const asyncHandler = require('../middleware/asyncHandler');
-const Order = require('../models/orderModel');
-const Product = require('../models/productModel');
-
+const { getDb } = require('../config/db');
 
 const addOrderItems = asyncHandler(async (req, res) => {
   const { orderItems, shippingAddress, paymentMethod } = req.body;
@@ -16,12 +15,17 @@ const addOrderItems = asyncHandler(async (req, res) => {
     throw new Error('Shipping address is required');
   }
 
+  const db = getDb();
   const processedItems = [];
   let calculatedTotalPrice = 0;
 
-  
   for (const item of orderItems) {
-    const product = await Product.findById(item.product);
+    if (!ObjectId.isValid(item.product)) {
+      res.status(400);
+      throw new Error(`Invalid Product ID format: ${item.product}`);
+    }
+
+    const product = await db.collection('products').findOne({ _id: new ObjectId(item.product) });
 
     if (!product) {
       res.status(404);
@@ -33,41 +37,54 @@ const addOrderItems = asyncHandler(async (req, res) => {
       throw new Error(`Insufficient stock for product: ${product.name}. Available stock: ${product.stock}`);
     }
 
-e
-    product.stock -= item.quantity;
-    await product.save();
+    const newStock = product.stock - item.quantity;
+    await db.collection('products').updateOne(
+      { _id: product._id },
+      { $set: { stock: newStock } }
+    );
 
     processedItems.push({
       product: product._id,
       name: product.name,
-      quantity: item.quantity,
-      price: product.price,
+      quantity: Number(item.quantity),
+      price: Number(product.price),
     });
 
     calculatedTotalPrice += product.price * item.quantity;
   }
 
-  const order = new Order({
-    user: req.user._id,
+  const orderData = {
+    user: new ObjectId(req.user._id),
     orderItems: processedItems,
     shippingAddress,
     paymentMethod: paymentMethod || 'Cash on Delivery',
     totalPrice: calculatedTotalPrice,
-  });
+    status: 'Pending',
+    isPaid: false,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  };
 
-  const createdOrder = await order.save();
+  const result = await db.collection('orders').insertOne(orderData);
 
-  res.status(201).json({
-    success: true,
-    order: createdOrder,
-  });
+  if (result.acknowledged) {
+    res.status(201).json({
+      success: true,
+      order: {
+        _id: result.insertedId,
+        ...orderData,
+      },
+    });
+  } else {
+    res.status(400);
+    throw new Error('Failed to create order');
+  }
 });
 
-// @desc    Get logged in user orders
-// @route   GET /api/orders/myorders
-// @access  Private
 const getMyOrders = asyncHandler(async (req, res) => {
-  const orders = await Order.find({ user: req.user._id });
+  const db = getDb();
+  const orders = await db.collection('orders').find({ user: new ObjectId(req.user._id) }).toArray();
+  
   res.json({
     success: true,
     count: orders.length,
@@ -75,21 +92,33 @@ const getMyOrders = asyncHandler(async (req, res) => {
   });
 });
 
-// @desc    Get order by ID
-// @route   GET /api/orders/:id
-// @access  Private
 const getOrderById = asyncHandler(async (req, res) => {
-  const order = await Order.findById(req.params.id).populate('user', 'name email');
+  const db = getDb();
+
+  if (!ObjectId.isValid(req.params.id)) {
+    res.status(400);
+    throw new Error('Invalid Order ID format');
+  }
+
+  const order = await db.collection('orders').findOne({ _id: new ObjectId(req.params.id) });
 
   if (!order) {
     res.status(404);
     throw new Error('Order not found');
   }
 
-  // Authorize: Only the user who placed the order or an Admin can retrieve it
-  if (order.user._id.toString() !== req.user._id.toString() && req.user.role !== 'admin') {
+  if (order.user.toString() !== req.user._id.toString() && req.user.role !== 'admin') {
     res.status(403);
     throw new Error('Not authorized to view this order');
+  }
+
+  const user = await db.collection('users').findOne(
+    { _id: order.user },
+    { projection: { name: 1, email: 1 } }
+  );
+
+  if (user) {
+    order.user = user;
   }
 
   res.json({
@@ -98,9 +127,6 @@ const getOrderById = asyncHandler(async (req, res) => {
   });
 });
 
-// @desc    Update order status
-// @route   PUT /api/orders/:id/status
-// @access  Private/Admin
 const updateOrderStatus = asyncHandler(async (req, res) => {
   const { status } = req.body;
   const validStatuses = ['Pending', 'Processing', 'Shipped', 'Delivered', 'Cancelled'];
@@ -110,19 +136,35 @@ const updateOrderStatus = asyncHandler(async (req, res) => {
     throw new Error(`Invalid status. Must be one of: ${validStatuses.join(', ')}`);
   }
 
-  const order = await Order.findById(req.params.id);
+  const db = getDb();
+
+  if (!ObjectId.isValid(req.params.id)) {
+    res.status(400);
+    throw new Error('Invalid Order ID format');
+  }
+
+  const order = await db.collection('orders').findOne({ _id: new ObjectId(req.params.id) });
 
   if (!order) {
     res.status(404);
     throw new Error('Order not found');
   }
 
-  order.status = status;
+  const updateData = {
+    status,
+    updatedAt: new Date(),
+  };
+
   if (status === 'Delivered') {
-    order.deliveredAt = Date.now();
+    updateData.deliveredAt = new Date();
   }
 
-  const updatedOrder = await order.save();
+  await db.collection('orders').updateOne(
+    { _id: new ObjectId(req.params.id) },
+    { $set: updateData }
+  );
+
+  const updatedOrder = await db.collection('orders').findOne({ _id: new ObjectId(req.params.id) });
 
   res.json({
     success: true,

@@ -1,6 +1,7 @@
 const jwt = require('jsonwebtoken');
+const { ObjectId } = require('mongodb');
 const asyncHandler = require('./asyncHandler');
-const User = require('../models/userModel');
+const { getDb } = require('../config/db');
 
 const protect = asyncHandler(async (req, res, next) => {
   let token;
@@ -12,11 +13,14 @@ const protect = asyncHandler(async (req, res, next) => {
     try {
       token = req.headers.authorization.split(' ')[1];
 
-
       const decoded = jwt.verify(token, process.env.JWT_SECRET);
 
-
-      req.user = await User.findById(decoded.id).select('-password');
+      const db = getDb();
+      
+      req.user = await db.collection('users').findOne(
+        { _id: new ObjectId(decoded.id) },
+        { projection: { password: 0 } }
+      );
 
       if (!req.user) {
         res.status(401);
